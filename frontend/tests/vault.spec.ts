@@ -1,0 +1,21 @@
+import {test,expect} from '@playwright/test';
+test('account, note, source preview, deletion and logout',async({page})=>{
+ await page.goto('/');
+ await page.getByRole('button',{name:'New here? Create an account'}).click();
+ await page.getByLabel('Email',{exact:true}).fill(`test-${Date.now()}@example.com`);
+ await page.getByLabel('Password',{exact:true}).fill('A-private-test-password');
+ await page.getByRole('button',{name:'Create account →',exact:true}).click();
+ await expect(page.getByText('Your knowledge, connected.')).toBeVisible();
+ await page.getByRole('button',{name:'＋ Add knowledge'}).click();
+ await page.getByLabel('Title',{exact:true}).fill('Photosynthesis study notes');
+ await page.getByLabel('Your note').fill('Photosynthesis converts sunlight into chemical energy.');
+ await page.getByRole('button',{name:'Save to vault →'}).click();
+ await page.getByRole('button',{name:/Photosynthesis study notes/}).click();
+ await expect(page.getByText('Photosynthesis converts sunlight into chemical energy.')).toBeVisible();
+ await page.screenshot({path:'../outputs/MindVault-library.png',fullPage:true});
+ page.once('dialog',dialog=>dialog.accept());
+ await page.getByRole('button',{name:'Delete',exact:true}).click();
+ await expect(page.getByRole('button',{name:/Photosynthesis study notes/})).toHaveCount(0);
+ await page.getByRole('button',{name:'Sign out'}).click();
+ await expect(page.getByText('Welcome back.')).toBeVisible();
+});
