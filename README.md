@@ -2,6 +2,96 @@
 
 A runnable local knowledge-library application built with Next.js/React/TypeScript/Tailwind/Shadcn, FastAPI, SQLAlchemy, Alembic, and optional PostgreSQL/pgvector. This is an **early working preview**, not completion of every requirement in the approved design and not a public-production release.
 
+## Current project structure
+
+This tree shows the files currently tracked in the repository. The frontend displays the application, the backend handles requests and data, and the worker performs semantic indexing. The larger structure in [the architecture plan](docs/03-folder-structure.md) describes the target design, not additional implemented modules.
+
+```text
+MindVault/
+|-- .gitignore                         # Excludes secrets, dependencies, and generated files
+|-- README.md                          # Project overview and setup instructions
+|-- compose.yaml                       # PostgreSQL, API, and worker container configuration
+|-- backend/
+|   |-- .env.example                   # Backend configuration placeholders
+|   |-- Dockerfile                     # Backend container image
+|   |-- pyproject.toml                 # Python dependencies and test settings
+|   |-- uv.lock                        # Locked Python dependency versions
+|   |-- alembic.ini                    # Database migration configuration
+|   |-- alembic/
+|   |   |-- env.py                     # Connects migrations to the database
+|   |   `-- versions/
+|   |       |-- 0001_initial.py        # Accounts, sessions, documents, and artifacts
+|   |       |-- 0002_vectors.py        # Embeddings and indexing jobs
+|   |       `-- 0003_history.py        # Saved answers, quiz attempts, and rate limits
+|   |-- app/
+|   |   |-- __init__.py
+|   |   |-- main.py                    # FastAPI routes, authentication, and library workflows
+|   |   |-- config.py                  # Loads environment settings
+|   |   |-- db.py                      # Database connection and SQLAlchemy models
+|   |   |-- processing.py              # Extracts and splits document text
+|   |   |-- url_import.py              # Fetches public HTML with URL safety checks
+|   |   |-- ai.py                      # OpenAI/Gemini generation and output validation
+|   |   |-- retrieval.py               # Embedding requests and semantic search
+|   |   |-- worker.py                  # Processes durable indexing jobs
+|   |   |-- learning.py                # Saved learning materials and quiz grading
+|   |   `-- limits.py                  # Database-backed request counters
+|   `-- tests/
+|       |-- __init__.py
+|       |-- test_api.py                # Accounts, access isolation, and extraction tests
+|       |-- test_learning.py           # Learning, citations, indexing, and source tests
+|       `-- test_migrations.py         # Clean database migration test
+|-- frontend/
+|   |-- .env.example                   # Public API URL configuration
+|   |-- .gitignore
+|   |-- AGENTS.md                      # Framework guidance for coding tools
+|   |-- README.md
+|   |-- package.json                   # JavaScript dependencies and scripts
+|   |-- package-lock.json              # Locked JavaScript dependency versions
+|   |-- next.config.ts                 # Next.js configuration
+|   |-- tsconfig.json                  # TypeScript configuration
+|   |-- eslint.config.mjs              # Code linting configuration
+|   |-- components.json                # Shadcn/UI configuration
+|   |-- playwright.config.ts           # Browser test configuration
+|   |-- public/                        # Static image assets
+|   |   |-- file.svg
+|   |   |-- globe.svg
+|   |   |-- next.svg
+|   |   |-- vercel.svg
+|   |   `-- window.svg
+|   |-- src/
+|   |   |-- app/
+|   |   |   |-- layout.tsx             # Shared page layout and metadata
+|   |   |   |-- page.tsx               # Accounts, library, source dialogs, Q&A, and quizzes
+|   |   |   |-- globals.css            # Application styling
+|   |   |   |-- favicon.ico
+|   |   |   `-- icon.svg
+|   |   |-- components/
+|   |   |   `-- ui/
+|   |   |       `-- button.tsx         # Shared Shadcn/UI button
+|   |   `-- lib/
+|   |       |-- api.ts                 # Sends API requests, cookies, and CSRF headers
+|   |       |-- types.ts               # Shared frontend data types
+|   |       `-- utils.ts               # CSS class utility
+|   `-- tests/
+|       `-- vault.spec.ts              # Browser journey: register, save, view, delete, log out
+|-- docs/
+|   |-- README.md                      # Planning document index
+|   |-- 01-product-requirements.md
+|   |-- 02-system-architecture.md
+|   |-- 03-folder-structure.md
+|   |-- 04-database-schema.md
+|   |-- 05-api-specification.md
+|   |-- 06-ai-rag-architecture.md
+|   |-- 07-security-architecture.md
+|   |-- 08-development-roadmap.md
+|   |-- 09-testing-strategy.md
+|   `-- 10-deployment-strategy.md
+`-- scripts/
+    `-- setup.ps1                      # Installs dependencies and initializes the local database
+```
+
+Local files such as `backend/.env`, `backend/mindvault.db`, `backend/.venv/`, `frontend/node_modules/`, and `frontend/.next/` are created during setup or execution and are not committed. The `work/` and `outputs/` directories hold local scratch files and deliverables and are also excluded from Git.
+
 ## Run locally on Windows
 
 Requirements: Python 3.12+, uv, Node.js 20.9+. From this repository run `./scripts/setup.ps1`. It installs locked dependencies, creates a random local JWT signing secret if needed, and migrates the local database. Never commit the generated `backend/.env`.
