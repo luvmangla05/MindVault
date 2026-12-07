@@ -136,3 +136,304 @@ def test_worker_publishes_and_delete_removes_vectors(monkeypatch):
             session.scalar(select(Embedding).where(Embedding.document_id == doc["id"]))
             is None
         )
+
+
+def test_gemini_embed_uses_task_types_dimensionality_and_validates(monkeypatch):
+    from types import SimpleNamespace
+    import google.genai as genai
+    from app import retrieval
+    from app.config import settings
+
+    calls = []
+
+    class FakeModels:
+        def embed_content(self, *, model, contents, config):
+            calls.append((model, contents, config))
+            return SimpleNamespace(
+                embeddings=[
+                    SimpleNamespace(values=[1.0] + [0.0] * 1535) for _ in contents
+                ]
+            )
+
+    monkeypatch.setattr(settings, "embedding_provider", "gemini")
+    monkeypatch.setattr(settings, "embedding_model", "gemini-embedding-001")
+    monkeypatch.setattr(settings, "gemini_api_key", "fake-gemini-key")
+    monkeypatch.setattr(genai, "Client", lambda api_key: SimpleNamespace(models=FakeModels()))
+
+    assert retrieval.current_profile() == "gemini:gemini-embedding-001:1536"
+    vectors = retrieval.embed(["chunk one", "chunk two"])
+    assert len(vectors) == 2
+    assert len(vectors[0]) == 1536
+    assert calls[0][0] == "gemini-embedding-001"
+    assert calls[0][2].task_type == "RETRIEVAL_DOCUMENT"
+    assert calls[0][2].output_dimensionality == 1536
+
+    c = client("semantic-gem@example.com")
+    doc = c.post(
+        "/api/v1/notes", json={"title": "Gem", "body": "Gemini embedding test"}
+    ).json()
+    with Session() as session:
+        source = session.get(Document, doc["id"])
+        session.add(
+            Embedding(
+                owner_id=source.owner_id,
+                document_id=source.id,
+                ordinal=0,
+                profile=retrieval.current_profile(),
+                vector=[1.0] + [0.0] * 1535,
+            )
+        )
+        session.commit()
+        found = retrieval.semantic(session, source.owner_id, [source], "query text")
+    assert len(found) == 1
+    assert calls[1][2].task_type == "RETRIEVAL_QUERY"
+    assert calls[1][2].output_dimensionality == 1536
+
+    class BadLengthModels:
+        def embed_content(self, *, model, contents, config):
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[1.0, 2.0])])
+
+    monkeypatch.setattr(
+        genai, "Client", lambda api_key: SimpleNamespace(models=BadLengthModels())
+    )
+    with pytest.raises(ValueError, match="Invalid embedding response"):
+        retrieval.embed(["bad length"])
+
+    class BadNanModels:
+        def embed_content(self, *, model, contents, config):
+            return SimpleNamespace(
+                embeddings=[SimpleNamespace(values=[float("nan")] + [0.0] * 1535)]
+            )
+
+    monkeypatch.setattr(
+        genai, "Client", lambda api_key: SimpleNamespace(models=BadNanModels())
+    )
+    with pytest.raises(ValueError, match="Invalid embedding response"):
+        retrieval.embed(["bad nan"])
+
+
+def test_openai_embedding_provider_option(monkeypatch):
+    from types import SimpleNamespace
+    import openai
+    from app import retrieval
+    from app.config import settings
+
+    seen = []
+
+    class FakeEmbeddings:
+        def create(self, *, model, input, dimensions):
+            seen.append((model, input, dimensions))
+            return SimpleNamespace(
+                data=[SimpleNamespace(index=0, embedding=[0.5] * 1536)]
+            )
+
+    monkeypatch.setattr(settings, "embedding_provider", "openai")
+    monkeypatch.setattr(settings, "embedding_model", "gemini-embedding-001")
+    monkeypatch.setattr(settings, "openai_api_key", "fake-openai-key")
+    monkeypatch.setattr(
+        openai,
+        "OpenAI",
+        lambda **kwargs: SimpleNamespace(embeddings=FakeEmbeddings()),
+    )
+
+    assert retrieval.current_profile() == "openai:text-embedding-3-small:1536"
+    vectors = retrieval.embed(["hello"])
+    assert len(vectors) == 1
+    assert seen == [("text-embedding-3-small", ["hello"], 1536)]
+
+
+def test_index_document_requires_configured_embedding_provider_key(monkeypatch):
+    from app.config import settings
+
+    c = client("index-key@example.com")
+    doc = c.post("/api/v1/notes", json={"title": "Doc", "body": "Body"}).json()
+    path = "/api/v1/documents/" + doc["id"] + "/index"
+
+    monkeypatch.setattr(settings, "embedding_provider", "gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    monkeypatch.setattr(settings, "openai_api_key", "sk-unused")
+    res = c.post(path)
+    assert res.status_code == 503
+    assert "GEMINI_API_KEY" in res.json()["detail"]
+
+    monkeypatch.setattr(settings, "gemini_api_key", "gem-key")
+    monkeypatch.setattr(settings, "openai_api_key", "")
+    assert c.post(path).status_code == 202
+
+    monkeypatch.setattr(settings, "embedding_provider", "openai")
+    res_openai = c.post(path)
+    assert res_openai.status_code == 503
+    assert "OPENAI_API_KEY" in res_openai.json()["detail"]
+    assert c.delete("/api/v1/documents/" + doc["id"]).status_code == 200
+
+
+def test_gemini_generate_passes_schema_and_drops_unknown_keys(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    import google.genai as genai
+    from app import ai
+    from app.config import settings
+
+    configs = []
+
+    class FakeModels:
+        def generate_content(self, *, model, contents, config):
+            configs.append(config)
+            if config["response_schema"] is ai.QUIZ_RESPONSE_SCHEMA:
+                payload = {
+                    "extra_root": "drop-me",
+                    "questions": [
+                        {
+                            "question": f"Q{i}?",
+                            "choices": ["A", "B", "C", "D"],
+                            "answer": 0,
+                            "explanation": "Supported",
+                            "citations": [1],
+                            "extra_q": True,
+                        }
+                        for i in range(5)
+                    ],
+                }
+            else:
+                payload = {
+                    "answer": "Grounded answer",
+                    "citations": [1],
+                    "confidence": 0.99,
+                }
+            return SimpleNamespace(text=json.dumps(payload))
+
+    monkeypatch.setattr(settings, "ai_provider", "gemini")
+    monkeypatch.setattr(settings, "ai_model", "gemini-2.5-flash")
+    monkeypatch.setattr(settings, "gemini_api_key", "fake-gemini-key")
+    monkeypatch.setattr(genai, "Client", lambda api_key: SimpleNamespace(models=FakeModels()))
+
+    evidence = [{"id": 1, "text": "Evidence snippet"}]
+    ans = ai.generate("answer", "Question?", evidence)
+    assert ans == {"answer": "Grounded answer", "citations": [1]}
+    assert configs[0]["response_mime_type"] == "application/json"
+    assert configs[0]["response_schema"] is ai.ANSWER_RESPONSE_SCHEMA
+
+    quiz = ai.generate("quiz", "Make a quiz", evidence)
+    assert len(quiz["questions"]) == 5
+    assert "extra_root" not in quiz
+    assert "extra_q" not in quiz["questions"][0]
+    assert configs[1]["response_schema"] is ai.QUIZ_RESPONSE_SCHEMA
+
+
+def test_rate_limit_retries_up_to_three_tries(monkeypatch):
+    import json
+    import time
+    from types import SimpleNamespace
+    import google.genai as genai
+    from app import ai, retrieval
+    from app.config import settings
+
+    class FakeRateLimitError(Exception):
+        code = 429
+        status = "RESOURCE_EXHAUSTED"
+
+    sleeps = []
+    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(settings, "ai_provider", "gemini")
+    monkeypatch.setattr(settings, "embedding_provider", "gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "fake-gemini-key")
+
+    attempts = {"gen": 0, "emb": 0}
+
+    class FlakyGenModels:
+        def generate_content(self, *, model, contents, config):
+            attempts["gen"] += 1
+            if attempts["gen"] < 3:
+                raise FakeRateLimitError("429 RESOURCE_EXHAUSTED")
+            return SimpleNamespace(
+                text=json.dumps({"answer": "Recovered", "citations": [1]})
+            )
+
+    monkeypatch.setattr(
+        genai, "Client", lambda api_key: SimpleNamespace(models=FlakyGenModels())
+    )
+    out = ai.generate("answer", "Q?", [{"id": 1, "text": "src"}])
+    assert out["answer"] == "Recovered"
+    assert attempts["gen"] == 3
+    assert sleeps == [1.0, 2.0]
+
+    sleeps.clear()
+
+    class Always429Models:
+        def generate_content(self, *, model, contents, config):
+            raise FakeRateLimitError("429 RESOURCE_EXHAUSTED")
+
+    monkeypatch.setattr(
+        genai, "Client", lambda api_key: SimpleNamespace(models=Always429Models())
+    )
+    with pytest.raises(FakeRateLimitError):
+        ai.generate("answer", "Q?", [{"id": 1, "text": "src"}])
+    assert sleeps == [1.0, 2.0]
+
+    sleeps.clear()
+
+    class FlakyEmbedModels:
+        def embed_content(self, *, model, contents, config):
+            attempts["emb"] += 1
+            if attempts["emb"] < 3:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED")
+            return SimpleNamespace(
+                embeddings=[SimpleNamespace(values=[1.0] + [0.0] * 1535)]
+            )
+
+    monkeypatch.setattr(
+        genai, "Client", lambda api_key: SimpleNamespace(models=FlakyEmbedModels())
+    )
+    vecs = retrieval.embed(["hello"])
+    assert len(vecs) == 1
+    assert attempts["emb"] == 3
+    assert sleeps == [1.0, 2.0]
+
+    sleeps.clear()
+
+    class FatalModels:
+        def generate_content(self, *, model, contents, config):
+            raise RuntimeError("Invalid API key")
+
+    monkeypatch.setattr(
+        genai, "Client", lambda api_key: SimpleNamespace(models=FatalModels())
+    )
+    with pytest.raises(RuntimeError, match="Invalid API key"):
+        ai.generate("answer", "Q?", [{"id": 1, "text": "src"}])
+    assert sleeps == []
+
+
+def test_worker_batches_and_pauses(monkeypatch):
+    from app import worker, retrieval
+
+    c = client("batch-worker@example.com")
+    doc = c.post("/api/v1/notes", json={"title": "Many", "body": "seed"}).json()
+    with Session() as session:
+        source = session.get(Document, doc["id"])
+        source.segments = [
+            {"text": f"Segment {i}", "location": f"p{i}"} for i in range(10)
+        ]
+        session.add(IndexJob(owner_id=source.owner_id, document_id=source.id))
+        session.commit()
+
+    batches = []
+    pauses = []
+
+    def fake_embed(texts):
+        batches.append(len(texts))
+        return [[1.0] + [0.0] * 1535 for _ in texts]
+
+    monkeypatch.setattr(worker, "embed", fake_embed)
+    monkeypatch.setattr(worker.time, "sleep", lambda s: pauses.append(s))
+    assert worker.tick()
+    assert batches == [worker.BATCH_SIZE, 10 - worker.BATCH_SIZE]
+    assert pauses == [worker.BATCH_PAUSE_SECONDS]
+    assert (
+        c.get("/api/v1/documents/" + doc["id"] + "/index").json()["status"] == "ready"
+    )
+    with Session() as session:
+        rows = list(
+            session.scalars(select(Embedding).where(Embedding.document_id == doc["id"]))
+        )
+        assert len(rows) == 10
+        assert all(r.profile == retrieval.current_profile() for r in rows)

@@ -482,11 +482,20 @@ app.include_router(learning_router(current))
 @app.post("/api/v1/documents/{id}/index", status_code=202)
 def index_document(id: str, owner=Depends(current), session=Depends(db)):
     owned(session, owner, id)
-    if not settings.openai_api_key:
-        raise HTTPException(
-            503,
-            "Configure OPENAI_API_KEY and start the indexing worker to enable semantic search",
-        )
+    if settings.embedding_provider == "gemini":
+        if not settings.gemini_api_key:
+            raise HTTPException(
+                503,
+                "Configure GEMINI_API_KEY and start the indexing worker to enable semantic search",
+            )
+    elif settings.embedding_provider == "openai":
+        if not settings.openai_api_key:
+            raise HTTPException(
+                503,
+                "Configure OPENAI_API_KEY and start the indexing worker to enable semantic search",
+            )
+    else:
+        raise HTTPException(503, "Unsupported embedding provider configured")
     job = session.scalar(
         select(IndexJob).where(IndexJob.document_id == id, IndexJob.owner_id == owner)
     )

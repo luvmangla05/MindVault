@@ -7,8 +7,10 @@ class Settings(BaseSettings):
     jwt_secret: str
     frontend_origin: str = "http://localhost:3000"
     secure_cookies: bool = False
-    ai_provider: str = "openai"
-    ai_model: str = "gpt-4.1-mini"
+    ai_provider: str = "gemini"
+    ai_model: str = "gemini-2.5-flash"
+    embedding_provider: str = "gemini"
+    embedding_model: str = "gemini-embedding-001"
     openai_api_key: str = ""
     gemini_api_key: str = ""
 

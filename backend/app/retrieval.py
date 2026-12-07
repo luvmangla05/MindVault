@@ -1,21 +1,63 @@
 import math
 from sqlalchemy import select, cast
 from pgvector.sqlalchemy import Vector
+from .ai import retry_on_rate_limit
 from .db import Embedding
 from .config import settings
 
-PROFILE = "openai:text-embedding-3-small:1536"
+
+def embedding_model_name() -> str:
+    if (
+        settings.embedding_provider == "openai"
+        and settings.embedding_model == "gemini-embedding-001"
+    ):
+        return "text-embedding-3-small"
+    return settings.embedding_model
 
 
-def embed(texts):
-    from openai import OpenAI
+def current_profile() -> str:
+    return f"{settings.embedding_provider}:{embedding_model_name()}:1536"
 
-    if not settings.openai_api_key:
-        raise ValueError("OPENAI_API_KEY is required for semantic indexing")
-    response = OpenAI(
-        api_key=settings.openai_api_key, timeout=45, max_retries=1
-    ).embeddings.create(model="text-embedding-3-small", input=texts, dimensions=1536)
-    vectors = [r.embedding for r in sorted(response.data, key=lambda r: r.index)]
+
+PROFILE = current_profile()
+
+
+def embed(texts, task_type="RETRIEVAL_DOCUMENT"):
+    if not texts:
+        return []
+    if settings.embedding_provider == "gemini":
+        if not settings.gemini_api_key:
+            raise ValueError("GEMINI_API_KEY is required for semantic indexing")
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=settings.gemini_api_key)
+        response = retry_on_rate_limit(
+            lambda: client.models.embed_content(
+                model=embedding_model_name(),
+                contents=texts,
+                config=types.EmbedContentConfig(
+                    task_type=task_type,
+                    output_dimensionality=1536,
+                ),
+            )
+        )
+        vectors = [list(e.values or []) for e in (response.embeddings or [])]
+    elif settings.embedding_provider == "openai":
+        if not settings.openai_api_key:
+            raise ValueError("OPENAI_API_KEY is required for semantic indexing")
+        from openai import OpenAI
+
+        client = OpenAI(api_key=settings.openai_api_key, timeout=45, max_retries=1)
+        response = retry_on_rate_limit(
+            lambda: client.embeddings.create(
+                model=embedding_model_name(), input=texts, dimensions=1536
+            )
+        )
+        vectors = [r.embedding for r in sorted(response.data, key=lambda r: r.index)]
+    else:
+        raise ValueError("Unsupported embedding provider")
+
     if len(vectors) != len(texts) or any(
         len(v) != 1536 or any(not math.isfinite(n) for n in v) for v in vectors
     ):
@@ -27,10 +69,11 @@ def semantic(session, owner, docs, question):
     ids = [d.id for d in docs]
     if not ids:
         return []
+    profile = current_profile()
     query = select(Embedding).where(
         Embedding.owner_id == owner,
         Embedding.document_id.in_(ids),
-        Embedding.profile == PROFILE,
+        Embedding.profile == profile,
     )
     if session.scalar(query.limit(1)) is None:
         return None
@@ -40,14 +83,14 @@ def semantic(session, owner, docs, question):
             .where(
                 Embedding.owner_id == owner,
                 Embedding.document_id.in_(ids),
-                Embedding.profile == PROFILE,
+                Embedding.profile == profile,
             )
             .distinct()
         )
     )
     if indexed != set(ids):
         return None
-    vector = embed([question])[0]
+    vector = embed([question], task_type="RETRIEVAL_QUERY")[0]
     if session.bind.dialect.name == "postgresql":
         rows = list(
             session.scalars(

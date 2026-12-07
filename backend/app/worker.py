@@ -4,7 +4,10 @@ import time
 from datetime import timedelta, timezone
 from sqlalchemy import select, update, delete, or_
 from .db import Session, IndexJob, Document, Embedding, now, uid
-from .retrieval import embed, PROFILE
+from .retrieval import embed, PROFILE, current_profile
+
+BATCH_SIZE = 8
+BATCH_PAUSE_SECONDS = 0.5
 
 
 def tick():
@@ -47,8 +50,10 @@ def tick():
         segments = doc.segments
     try:
         vectors = []
-        for offset in range(0, len(segments), 32):
-            vectors.extend(embed([s["text"] for s in segments[offset : offset + 32]]))
+        for offset in range(0, len(segments), BATCH_SIZE):
+            vectors.extend(
+                embed([s["text"] for s in segments[offset : offset + BATCH_SIZE]])
+            )
             with Session() as session:
                 updated = session.execute(
                     update(IndexJob)
@@ -62,6 +67,8 @@ def tick():
                 session.commit()
                 if updated.rowcount != 1:
                     return True
+            if offset + BATCH_SIZE < len(segments):
+                time.sleep(BATCH_PAUSE_SECONDS)
         with Session() as session:
             job = session.scalar(
                 select(IndexJob)
@@ -80,13 +87,14 @@ def tick():
                     Embedding.owner_id == owner, Embedding.document_id == document_id
                 )
             )
+            profile = current_profile()
             session.add_all(
                 [
                     Embedding(
                         owner_id=owner,
                         document_id=document_id,
                         ordinal=i,
-                        profile=PROFILE,
+                        profile=profile,
                         vector=v,
                     )
                     for i, v in enumerate(vectors)
