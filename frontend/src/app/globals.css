@@ -327,6 +327,38 @@ header {
   transform: translateY(-3px);
   box-shadow: 0 8px 25px #243c3509;
 }
+.card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+.index-badge {
+  font-size: 10px;
+  letter-spacing: 0.4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--text-muted);
+  background: var(--paper);
+  white-space: nowrap;
+}
+.index-badge.ready {
+  background: var(--sage);
+  border-color: #c8d6be;
+  color: var(--ink);
+}
+.index-badge.queued,
+.index-badge.running {
+  background: #f5f0df;
+  border-color: #e4d8b4;
+  color: #6f5b22;
+}
+.index-badge.failed {
+  background: #f9e8e0;
+  border-color: #ecc5b5;
+  color: #8a3f2c;
+}
 .file-icon {
   width: 40px;
   height: 45px;

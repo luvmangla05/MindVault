@@ -1,5 +1,7 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-import secrets, re
+from itertools import zip_longest
+import secrets, re, threading
 import jwt
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,7 +24,24 @@ from .db import (
 from .processing import extract
 from .ai import generate
 
-app = FastAPI(title="MindVault", version="0.1.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    stop_event = threading.Event()
+    thread = None
+    if settings.run_worker_in_api:
+        from .worker import run_loop
+
+        thread = threading.Thread(target=run_loop, args=(stop_event,), daemon=True)
+        thread.start()
+    try:
+        yield
+    finally:
+        if thread is not None:
+            stop_event.set()
+            thread.join(timeout=5)
+
+
+app = FastAPI(title="MindVault", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.frontend_origin],
@@ -223,7 +242,51 @@ def owned(session, owner, id):
     return doc
 
 
-def view(doc):
+def embedding_key_error() -> str | None:
+    if settings.embedding_provider == "gemini":
+        if not settings.gemini_api_key:
+            return "Configure GEMINI_API_KEY and start the indexing worker to enable semantic search"
+        return None
+    if settings.embedding_provider == "openai":
+        if not settings.openai_api_key:
+            return "Configure OPENAI_API_KEY and start the indexing worker to enable semantic search"
+        return None
+    return "Unsupported embedding provider configured"
+
+
+def queue_index_job(session, owner: str, document_id: str) -> IndexJob:
+    job = session.scalar(
+        select(IndexJob).where(
+            IndexJob.document_id == document_id, IndexJob.owner_id == owner
+        )
+    )
+    if not job:
+        job = IndexJob(owner_id=owner, document_id=document_id, status="queued")
+        session.add(job)
+    elif job.status != "running":
+        job.status = "queued"
+        job.error = None
+    return job
+
+
+def maybe_queue_index(session, owner: str, document_id: str) -> str:
+    if embedding_key_error() is not None:
+        return "not_indexed"
+    return queue_index_job(session, owner, document_id).status
+
+
+def doc_index_status(session, owner: str, document_id: str) -> str:
+    return (
+        session.scalar(
+            select(IndexJob.status).where(
+                IndexJob.document_id == document_id, IndexJob.owner_id == owner
+            )
+        )
+        or "not_indexed"
+    )
+
+
+def view(doc, index_status: str = "not_indexed"):
     return {
         "id": doc.id,
         "title": doc.title,
@@ -231,13 +294,21 @@ def view(doc):
         "collection": doc.collection,
         "created_at": doc.created_at,
         "segment_count": len(doc.segments),
+        "index_status": index_status,
     }
 
 
 @app.get("/api/v1/documents")
 def documents(owner=Depends(current), session=Depends(db)):
+    statuses = dict(
+        session.execute(
+            select(IndexJob.document_id, IndexJob.status).where(
+                IndexJob.owner_id == owner
+            )
+        ).all()
+    )
     return [
-        view(d)
+        view(d, statuses.get(d.id, "not_indexed"))
         for d in session.scalars(
             select(Document)
             .where(Document.owner_id == owner)
@@ -258,8 +329,10 @@ def note(body: Note, owner=Depends(current), session=Depends(db)):
         collection=body.collection,
     )
     session.add(doc)
+    session.flush()
+    index_state = maybe_queue_index(session, owner, doc.id)
     session.commit()
-    return view(doc)
+    return view(doc, index_state)
 
 
 @app.post("/api/v1/uploads", status_code=201)
@@ -282,15 +355,17 @@ def upload(file: UploadFile = File(), owner=Depends(current), session=Depends(db
         text="\n".join(s["text"] for s in segments),
     )
     session.add(doc)
+    session.flush()
+    index_state = maybe_queue_index(session, owner, doc.id)
     session.commit()
-    return view(doc)
+    return view(doc, index_state)
 
 
 @app.get("/api/v1/documents/{id}")
 def document(id: str, owner=Depends(current), session=Depends(db)):
     doc = owned(session, owner, id)
     return {
-        **view(doc),
+        **view(doc, doc_index_status(session, owner, id)),
         "segments": doc.segments,
         "body": doc.text if doc.kind == "note" else None,
     }
@@ -302,7 +377,7 @@ def rename(id: str, body: Rename, owner=Depends(current), session=Depends(db)):
     doc.title = body.title
     doc.collection = body.collection
     session.commit()
-    return view(doc)
+    return view(doc, doc_index_status(session, owner, id))
 
 
 @app.delete("/api/v1/documents/{id}")
@@ -327,14 +402,31 @@ def remove(id: str, owner=Depends(current), session=Depends(db)):
 
 def evidence(docs, question):
     terms = set(re.findall(r"\w+", question.lower()))
-    rows = [
-        {"document_id": d.id, "title": d.title, **s} for d in docs for s in d.segments
-    ]
-    rows.sort(
-        key=lambda s: len(terms & set(re.findall(r"\w+", s["text"].lower()))),
-        reverse=True,
-    )
-    return [{"id": i + 1, **s} for i, s in enumerate(rows[:8])]
+    scored = []
+    for d in docs:
+        for s in d.segments:
+            overlap = len(terms & set(re.findall(r"\w+", s["text"].lower())))
+            if overlap > 0:
+                scored.append((overlap, {"document_id": d.id, "title": d.title, **s}))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [{"id": i + 1, **s} for i, (_, s) in enumerate(scored[:8])]
+
+
+def merge_sources(semantic_sources: list[dict], keyword_sources: list[dict]) -> list[dict]:
+    merged = []
+    seen = set()
+    for sem_item, kw_item in zip_longest(semantic_sources, keyword_sources):
+        for item in (sem_item, kw_item):
+            if item is None:
+                continue
+            key = (item["document_id"], item.get("location", ""), item["text"])
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append({**item, "id": len(merged) + 1})
+            if len(merged) == 8:
+                return merged
+    return merged
 
 
 @app.post("/api/v1/ask")
@@ -348,22 +440,36 @@ def ask(body: Question, owner=Depends(current), session=Depends(db)):
         if body.document_id
         else list(session.scalars(select(Document).where(Document.owner_id == owner)))
     )
-    from .retrieval import semantic
-
-    try:
-        semantic_sources = semantic(session, owner, docs, body.question)
-    except Exception:
-        raise HTTPException(503, "Semantic retrieval failed. Please retry.")
-    sources = (
-        semantic_sources
-        if semantic_sources is not None
-        else evidence(docs, body.question)
-    )
-    if not sources:
+    if not docs:
         return {
             "answer": "Your vault has no sources yet.",
             "citations": [],
             "sources": [],
+        }
+    from .retrieval import indexed_document_ids, semantic
+
+    indexed_ids = indexed_document_ids(session, owner, docs)
+    unindexed_docs = [d for d in docs if d.id not in indexed_ids]
+    try:
+        semantic_sources = (
+            semantic(session, owner, docs, body.question) if indexed_ids else None
+        )
+    except Exception:
+        raise HTTPException(503, "Semantic retrieval failed. Please retry.")
+    keyword_sources = evidence(unindexed_docs, body.question) if unindexed_docs else []
+    if semantic_sources is not None and unindexed_docs:
+        retrieval_mode = "mixed"
+    elif semantic_sources is not None:
+        retrieval_mode = "semantic"
+    else:
+        retrieval_mode = "keyword"
+    sources = merge_sources(semantic_sources or [], keyword_sources)
+    if not sources:
+        return {
+            "answer": "No matching passages found in your saved sources.",
+            "citations": [],
+            "sources": [],
+            "retrieval_mode": retrieval_mode,
         }
     try:
         result = generate("answer", body.question, sources)
@@ -374,7 +480,7 @@ def ask(body: Question, owner=Depends(current), session=Depends(db)):
     cited_sources = [s for s in sources if s["id"] in result.get("citations", [])]
     content = {
         **result,
-        "retrieval_mode": "semantic" if semantic_sources is not None else "keyword",
+        "retrieval_mode": retrieval_mode,
         "sources": cited_sources,
     }
     session.add(
@@ -452,8 +558,10 @@ def import_url(body: UrlInput, owner=Depends(current), session=Depends(db)):
         owner_id=owner, title=body.title, kind="url", segments=segments, text=text
     )
     session.add(doc)
+    session.flush()
+    index_state = maybe_queue_index(session, owner, doc.id)
     session.commit()
-    return view(doc)
+    return view(doc, index_state)
 
 
 @app.put("/api/v1/documents/{id}/note")
@@ -477,8 +585,9 @@ def edit_note(id: str, body: Note, owner=Depends(current), session=Depends(db)):
     session.execute(
         delete(Artifact).where(Artifact.document_id == id, Artifact.owner_id == owner)
     )
+    index_state = maybe_queue_index(session, owner, id)
     session.commit()
-    return view(doc)
+    return view(doc, index_state)
 
 
 from .learning import router as learning_router
@@ -489,29 +598,10 @@ app.include_router(learning_router(current))
 @app.post("/api/v1/documents/{id}/index", status_code=202)
 def index_document(id: str, owner=Depends(current), session=Depends(db)):
     owned(session, owner, id)
-    if settings.embedding_provider == "gemini":
-        if not settings.gemini_api_key:
-            raise HTTPException(
-                503,
-                "Configure GEMINI_API_KEY and start the indexing worker to enable semantic search",
-            )
-    elif settings.embedding_provider == "openai":
-        if not settings.openai_api_key:
-            raise HTTPException(
-                503,
-                "Configure OPENAI_API_KEY and start the indexing worker to enable semantic search",
-            )
-    else:
-        raise HTTPException(503, "Unsupported embedding provider configured")
-    job = session.scalar(
-        select(IndexJob).where(IndexJob.document_id == id, IndexJob.owner_id == owner)
-    )
-    if not job:
-        job = IndexJob(owner_id=owner, document_id=id)
-        session.add(job)
-    elif job.status != "running":
-        job.status = "queued"
-        job.error = None
+    err = embedding_key_error()
+    if err:
+        raise HTTPException(503, err)
+    job = queue_index_job(session, owner, id)
     session.commit()
     return {"id": job.id, "status": job.status}
 

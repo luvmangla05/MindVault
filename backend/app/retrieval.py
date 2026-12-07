@@ -65,19 +65,12 @@ def embed(texts, task_type="RETRIEVAL_DOCUMENT"):
     return vectors
 
 
-def semantic(session, owner, docs, question):
+def indexed_document_ids(session, owner: str, docs: list) -> set[str]:
     ids = [d.id for d in docs]
     if not ids:
-        return []
+        return set()
     profile = current_profile()
-    query = select(Embedding).where(
-        Embedding.owner_id == owner,
-        Embedding.document_id.in_(ids),
-        Embedding.profile == profile,
-    )
-    if session.scalar(query.limit(1)) is None:
-        return None
-    indexed = set(
+    return set(
         session.scalars(
             select(Embedding.document_id)
             .where(
@@ -88,8 +81,21 @@ def semantic(session, owner, docs, question):
             .distinct()
         )
     )
-    if indexed != set(ids):
+
+
+def semantic(session, owner, docs, question):
+    ids = [d.id for d in docs]
+    if not ids:
+        return []
+    indexed = indexed_document_ids(session, owner, docs)
+    if not indexed:
         return None
+    profile = current_profile()
+    query = select(Embedding).where(
+        Embedding.owner_id == owner,
+        Embedding.document_id.in_(indexed),
+        Embedding.profile == profile,
+    )
     vector = embed([question], task_type="RETRIEVAL_QUERY")[0]
     if session.bind.dialect.name == "postgresql":
         rows = list(

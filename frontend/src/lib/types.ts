@@ -1,3 +1,10 @@
+export type IndexStatus =
+  | "ready"
+  | "queued"
+  | "running"
+  | "not_indexed"
+  | "failed";
+
 export type Doc = {
   id: string;
   title: string;
@@ -5,6 +12,7 @@ export type Doc = {
   collection: string;
   segment_count: number;
   created_at: string;
+  index_status?: IndexStatus;
   body?: string;
   segments?: { text: string; location: string }[];
 };

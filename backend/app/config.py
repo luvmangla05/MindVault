@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     embedding_model: str = "gemini-embedding-001"
     openai_api_key: str = ""
     gemini_api_key: str = ""
+    run_worker_in_api: bool = True
 
 
 settings = Settings()

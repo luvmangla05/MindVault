@@ -1,5 +1,6 @@
 """Durable, leased semantic-index worker. Run independently from the API."""
 
+import threading
 import time
 from datetime import timedelta, timezone
 from sqlalchemy import select, update, delete, or_
@@ -117,7 +118,18 @@ def tick():
     return True
 
 
+def run_loop(stop_event: threading.Event | None = None):
+    while not (stop_event and stop_event.is_set()):
+        try:
+            did_work = tick()
+        except Exception:
+            did_work = False
+        if not did_work:
+            if stop_event:
+                stop_event.wait(2)
+            else:
+                time.sleep(2)
+
+
 if __name__ == "__main__":
-    while True:
-        if not tick():
-            time.sleep(2)
+    run_loop()

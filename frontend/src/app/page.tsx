@@ -48,6 +48,18 @@ export default function Home() {
     };
   }, [selected]);
   const refresh = async () => setDocs(await api("/documents"));
+  const hasPendingDocs = docs.some(
+    (d) => d.index_status === "queued" || d.index_status === "running",
+  );
+  useEffect(() => {
+    if (!user || !hasPendingDocs) return;
+    const timer = setInterval(() => {
+      api("/documents")
+        .then(setDocs)
+        .catch(() => {});
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [user, hasPendingDocs]);
   useEffect(() => {
     api("/users/me")
       .then((u) => {
@@ -353,8 +365,17 @@ export default function Home() {
                     })
                   }
                 >
-                  <div className={"file-icon " + d.kind}>
-                    {d.kind === "note" ? "≡" : "▤"}
+                  <div className="card-top">
+                    <div className={"file-icon " + d.kind}>
+                      {d.kind === "note" ? "≡" : "▤"}
+                    </div>
+                    <span
+                      className={
+                        "index-badge " + (d.index_status || "not_indexed")
+                      }
+                    >
+                      {indexLabel(d.index_status)}
+                    </span>
                   </div>
                   <span className="file-kind">
                     {d.kind === "note" ? "NOTE" : "DOCUMENT"}
@@ -521,6 +542,7 @@ export default function Home() {
               onClick={() => {
                 setSelected(null);
                 setResult(null);
+                refresh().catch(() => {});
               }}
               aria-label="Close"
             >
@@ -549,6 +571,7 @@ export default function Home() {
                   run(async () => {
                     await api("/documents/" + selected.id + "/index", "POST");
                     setIndexState("queued");
+                    await refresh();
                   })
                 }
               >
@@ -686,6 +709,12 @@ export default function Home() {
       )}
     </div>
   );
+}
+function indexLabel(status?: Doc["index_status"]) {
+  if (status === "ready") return "Indexed";
+  if (status === "queued" || status === "running") return "Indexing";
+  if (status === "failed") return "Failed";
+  return "Not indexed";
 }
 function ResultView({ result }: { result: Result }) {
   const citedSources = result.citations
