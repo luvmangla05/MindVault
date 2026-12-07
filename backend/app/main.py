@@ -229,12 +229,7 @@ def logout(
         )
     )
     session.commit()
-    response.delete_cookie(
-        "mv_access",
-        httponly=True,
-        secure=settings.secure_cookies,
-        samesite="lax",
-    )
+    response.delete_cookie("mv_access")
     return {"ok": True}
 
 

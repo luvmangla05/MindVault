@@ -1,4 +1,5 @@
-const base = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
+const base =
+  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api/v1";
 let csrf = "";
 let bootstrap: Promise<void> | undefined;
 export async function api(path: string, method = "GET", body?: unknown) {

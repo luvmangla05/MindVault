@@ -5,12 +5,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from .config import settings
 from pgvector.sqlalchemy import Vector
 
-is_sqlite = settings.database_url.startswith("sqlite")
 engine = create_engine(
     settings.database_url,
-    connect_args={"check_same_thread": False} if is_sqlite else {},
-    pool_pre_ping=not is_sqlite,
-    pool_recycle=300 if not is_sqlite else -1,
+    connect_args={"check_same_thread": False}
+    if settings.database_url.startswith("sqlite")
+    else {},
 )
 Session = sessionmaker(engine, expire_on_commit=False)
 

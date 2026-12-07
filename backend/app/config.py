@@ -1,4 +1,3 @@
-from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,21 +15,6 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     gemini_api_key: str = ""
     run_worker_in_api: bool = True
-
-    @field_validator("database_url", mode="before")
-    @classmethod
-    def normalize_database_url(cls, value: str) -> str:
-        if isinstance(value, str):
-            if value.startswith("postgres://"):
-                return "postgresql+psycopg://" + value[len("postgres://") :]
-            if value.startswith("postgresql://"):
-                return "postgresql+psycopg://" + value[len("postgresql://") :]
-        return value
-
-    @field_validator("frontend_origin", mode="before")
-    @classmethod
-    def normalize_frontend_origin(cls, value: str) -> str:
-        return value.rstrip("/") if isinstance(value, str) else value
 
 
 settings = Settings()
