@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     jwt_secret: str
     frontend_origin: str = "http://localhost:3000"
     secure_cookies: bool = False
+    session_days: int = 7
     ai_provider: str = "gemini"
     ai_model: str = "gemini-2.5-flash"
     embedding_provider: str = "gemini"

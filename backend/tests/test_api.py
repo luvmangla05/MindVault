@@ -58,3 +58,43 @@ def test_extraction():
 
     with pytest.raises(ValueError):
         extract("empty.txt", b"")
+
+
+def test_login_session_duration_uses_session_days(monkeypatch):
+    from datetime import datetime, timezone
+    import jwt
+    from app.config import settings
+
+    assert settings.session_days == 7
+    c = TestClient(app)
+    csrf = c.get("/api/v1/auth/csrf").json()["csrf_token"]
+    c.headers.update({"Origin": "http://localhost:3000", "X-CSRF-Token": csrf})
+    credentials = {"email": "session@example.com", "password": "long-test-password"}
+    assert c.post("/api/v1/auth/register", json=credentials).status_code == 201
+
+    r = c.post("/api/v1/auth/login", json=credentials)
+    assert r.status_code == 200
+    assert "max-age=604800" in r.headers["set-cookie"].lower()
+    payload = jwt.decode(
+        r.cookies["mv_access"],
+        settings.jwt_secret,
+        algorithms=["HS256"],
+        audience="mindvault",
+        issuer="mindvault",
+    )
+    delta = payload["exp"] - datetime.now(timezone.utc).timestamp()
+    assert 7 * 86400 - 60 < delta <= 7 * 86400 + 5
+
+    monkeypatch.setattr(settings, "session_days", 2)
+    r2 = c.post("/api/v1/auth/login", json=credentials)
+    assert r2.status_code == 200
+    assert "max-age=172800" in r2.headers["set-cookie"].lower()
+    payload2 = jwt.decode(
+        r2.cookies["mv_access"],
+        settings.jwt_secret,
+        algorithms=["HS256"],
+        audience="mindvault",
+        issuer="mindvault",
+    )
+    delta2 = payload2["exp"] - datetime.now(timezone.utc).timestamp()
+    assert 2 * 86400 - 60 < delta2 <= 2 * 86400 + 5

@@ -112,28 +112,30 @@ npm run dev
 
 Open [MindVault](http://localhost:3000). Register your own account. API documentation: [Swagger UI](http://localhost:8000/docs). Use `localhost` consistently, rather than mixing it with `127.0.0.1`, because origins and cookies differ.
 
-SQLite is the local development default so the preview works without Docker. PostgreSQL is configured below. Authentication uses an HttpOnly JWT cookie, CSRF header/origin checks, Argon2 password hashing, and database-backed session revocation. Sessions currently require signing in again after 30 minutes.
+SQLite is the local development default so the preview works without Docker. PostgreSQL is configured below. Authentication uses an HttpOnly JWT cookie, CSRF header/origin checks, Argon2 password hashing, and database-backed session revocation. Sessions last 7 days by default (`SESSION_DAYS`).
 
 ## Enable AI
 
-Edit `backend/.env` with your own provider credentials, then restart the API. Keys stay on the backend.
+Edit `backend/.env` with your own Google Gemini API key (free tier supported), then restart the API. Keys stay on the backend.
 
 ```dotenv
-AI_PROVIDER=openai
-AI_MODEL=gpt-4.1-mini
-OPENAI_API_KEY=your-key
+AI_PROVIDER=gemini
+AI_MODEL=gemini-2.5-flash
+EMBEDDING_PROVIDER=gemini
+EMBEDDING_MODEL=gemini-embedding-001
+GEMINI_API_KEY=your-key
 ```
 
-Alternatively set `AI_PROVIDER=gemini`, `AI_MODEL` to an available Gemini text model for your account, and `GEMINI_API_KEY`. Confirm model availability before use. Generation uses the selected provider; automatic cross-provider fallback is disabled. Without keys, source capture and organization work; AI requests return a configuration failure, not fabricated answers.
+Alternatively, you can use OpenAI by setting `AI_PROVIDER=openai`, `AI_MODEL=gpt-4.1-mini`, `EMBEDDING_PROVIDER=openai`, `EMBEDDING_MODEL=text-embedding-3-small`, and `OPENAI_API_KEY`. Generation and embeddings use the configured providers; automatic cross-provider fallback is disabled. Without keys, source capture and organization work; AI requests return a configuration failure, not fabricated answers.
 
-Semantic indexing currently uses OpenAI `text-embedding-3-small`, 1,536 dimensions, independently of the generation provider. With `OPENAI_API_KEY` configured, start a third terminal:
+Semantic indexing uses `EMBEDDING_MODEL` (`gemini-embedding-001` by default, truncated to 1,536 dimensions via `output_dimensionality=1536`, or OpenAI `text-embedding-3-small` when `EMBEDDING_PROVIDER=openai`). With your embedding provider key configured, start a third terminal:
 
 ```powershell
 cd backend
 uv run python -m app.worker
 ```
 
-Open a source and click **Index for semantic search**. Progress changes through queued/running/ready or failed; failed work can be retried. Retrieval uses semantic search only when all scoped documents have compatible embeddings; otherwise it explicitly returns `retrieval_mode: keyword`. PostgreSQL uses pgvector distance queries; SQLite uses a small-corpus Python distance fallback. Indexing and AI calls incur provider charges.
+Open a source and click **Index for semantic search**. Progress changes through queued/running/ready or failed; failed work can be retried. Retrieval uses semantic search only when all scoped documents have compatible embeddings; otherwise it explicitly returns `retrieval_mode: keyword`. PostgreSQL uses pgvector distance queries; SQLite uses a small-corpus Python distance fallback.
 
 ## Implemented preview features
 
@@ -185,7 +187,7 @@ The planning documents remain the target architecture. This preview deliberately
 - Notes replace current text and invalidate dependent results; immutable source-version history is not implemented.
 - Collections are simple document labels; full collection/tag management, optimistic edit locking, and idempotency keys are not implemented.
 - Saved answers are single-turn Q&A history, not contextual multi-turn conversations. Summary/quiz list API exists; reopening study items in the UI is limited.
-- Gemini embeddings, full hybrid ranking, daily spend/storage quotas, per-claim semantic grounding evaluation, production backup/restore, and deployment automation remain outstanding.
+- Full hybrid ranking, daily spend/storage quotas, per-claim semantic grounding evaluation, production backup/restore, and deployment automation remain outstanding.
 - The parser and fetcher have bounds and address restrictions but do not yet run in isolated network/resource sandboxes. Public multi-user deployment is not ready.
 
 See `docs/` for the full requirements. Do not equate this preview or its passing tests with the complete planned MVP release.

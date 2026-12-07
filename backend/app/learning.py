@@ -62,7 +62,16 @@ class Attempt(BaseModel):
 
 def public_content(artifact):
     if artifact.kind != "quiz":
-        return artifact.content
+        content = artifact.content
+        if artifact.kind == "summary" and "citations" in content:
+            cited = set(content["citations"])
+            return {
+                **content,
+                "sources": [
+                    s for s in content.get("sources", []) if s.get("id") in cited
+                ],
+            }
+        return content
     return {
         **artifact.content,
         "questions": [

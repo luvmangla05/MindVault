@@ -437,3 +437,74 @@ def test_worker_batches_and_pauses(monkeypatch):
         )
         assert len(rows) == 10
         assert all(r.profile == retrieval.current_profile() for r in rows)
+
+
+def test_ask_only_tracks_cited_documents_for_purge(monkeypatch):
+    from app import main
+    from app.db import ChatEntry
+
+    c = client("ask-purge@example.com")
+    cited = c.post(
+        "/api/v1/notes", json={"title": "Cited", "body": "Quantum entanglement basics"}
+    ).json()
+    uncited = c.post(
+        "/api/v1/notes", json={"title": "Uncited", "body": "Sourdough bread recipe"}
+    ).json()
+
+    def fake_generate(task, question, sources):
+        target = next(s for s in sources if s["document_id"] == cited["id"])
+        return {"answer": "Based on the cited note.", "citations": [target["id"]]}
+
+    monkeypatch.setattr(main, "generate", fake_generate)
+    res = c.post("/api/v1/ask", json={"question": "Explain entanglement"})
+    assert res.status_code == 200
+    assert [s["document_id"] for s in res.json()["sources"]] == [cited["id"]]
+
+    with Session() as session:
+        entry = session.scalar(
+            select(ChatEntry).where(ChatEntry.question == "Explain entanglement")
+        )
+        assert entry is not None
+        assert entry.source_ids == [cited["id"]]
+
+    assert c.delete("/api/v1/documents/" + uncited["id"]).status_code == 200
+    history = c.get("/api/v1/history").json()
+    assert len(history) == 1
+    assert history[0]["question"] == "Explain entanglement"
+
+    assert c.delete("/api/v1/documents/" + cited["id"]).status_code == 200
+    assert c.get("/api/v1/history").json() == []
+
+
+def test_summary_returns_only_cited_sources(monkeypatch):
+    from app import main
+
+    c = client("summary-cited@example.com")
+    doc = c.post("/api/v1/notes", json={"title": "Multi", "body": "seed"}).json()
+    with Session() as session:
+        source = session.get(Document, doc["id"])
+        source.segments = [
+            {"text": "First chunk", "location": "p1"},
+            {"text": "Second chunk", "location": "p2"},
+            {"text": "Third chunk", "location": "p3"},
+        ]
+        source.text = "First chunk\nSecond chunk\nThird chunk"
+        session.commit()
+
+    monkeypatch.setattr(
+        main,
+        "generate",
+        lambda task, question, sources: {
+            "answer": "Summary from second chunk.",
+            "citations": [2],
+        },
+    )
+    res = c.post("/api/v1/documents/" + doc["id"] + "/generate/summary")
+    assert res.status_code == 200
+    content = res.json()["content"]
+    assert content["citations"] == [2]
+    assert [s["id"] for s in content["sources"]] == [2]
+
+    listed = c.get("/api/v1/artifacts", params={"document_id": doc["id"]}).json()
+    assert len(listed) == 1
+    assert [s["id"] for s in listed[0]["content"]["sources"]] == [2]

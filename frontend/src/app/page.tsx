@@ -415,7 +415,9 @@ export default function Home() {
             </form>
           </section>
         )}
-        {result && !selected && <ResultView result={result} />}
+        {tab === "Ask your vault" && result && !selected && (
+          <ResultView result={result} />
+        )}
         {tab === "Ask your vault" && history.length > 0 && (
           <section className="answer">
             <span className="eyebrow">SAVED ANSWERS</span>
@@ -553,7 +555,7 @@ export default function Home() {
                 {indexState === "ready"
                   ? "Reindex"
                   : indexState === "queued" || indexState === "running"
-                    ? "Indexing�"
+                    ? "Indexing…"
                     : "Index for semantic search"}
               </button>
               <button
@@ -686,14 +688,18 @@ export default function Home() {
   );
 }
 function ResultView({ result }: { result: Result }) {
+  const citedSources = result.citations
+    ? result.sources?.filter((s) => result.citations!.includes(s.id))
+    : result.sources;
   return (
     <article className="answer">
       <span className="eyebrow">AI-GENERATED · VERIFY WITH SOURCES</span>
       <p>{result.answer}</p>
-      {result.sources?.map((s) => (
+      {citedSources?.map((s) => (
         <details key={s.id}>
           <summary>
-            [{s.id}] {s.title} · {s.location}
+            [{s.id}] {s.title ? `${s.title} · ` : ""}
+            {s.location}
           </summary>
           <p>{s.text}</p>
         </details>

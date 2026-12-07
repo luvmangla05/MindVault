@@ -165,13 +165,14 @@ def login(body: Credentials, response: Response, session=Depends(db)):
     login = LoginSession(owner_id=user.id)
     session.add(login)
     session.commit()
+    ttl = timedelta(days=settings.session_days)
     token = jwt.encode(
         {
             "sub": user.id,
             "sid": login.id,
             "iss": "mindvault",
             "aud": "mindvault",
-            "exp": datetime.now(timezone.utc) + timedelta(minutes=30),
+            "exp": datetime.now(timezone.utc) + ttl,
         },
         settings.jwt_secret,
         algorithm="HS256",
@@ -182,7 +183,7 @@ def login(body: Credentials, response: Response, session=Depends(db)):
         httponly=True,
         secure=settings.secure_cookies,
         samesite="lax",
-        max_age=1800,
+        max_age=int(ttl.total_seconds()),
     )
     return {"email": user.email}
 
@@ -370,17 +371,18 @@ def ask(body: Question, owner=Depends(current), session=Depends(db)):
         raise HTTPException(
             503, "AI request failed. Check provider configuration or try again."
         )
+    cited_sources = [s for s in sources if s["id"] in result.get("citations", [])]
     content = {
         **result,
         "retrieval_mode": "semantic" if semantic_sources is not None else "keyword",
-        "sources": [s for s in sources if s["id"] in result.get("citations", [])],
+        "sources": cited_sources,
     }
     session.add(
         ChatEntry(
             owner_id=owner,
             question=body.question,
             content=content,
-            source_ids=[d.id for d in docs],
+            source_ids=list(dict.fromkeys(s["document_id"] for s in cited_sources)),
         )
     )
     session.commit()
@@ -412,11 +414,16 @@ def artifact(id: str, kind: str, owner=Depends(current), session=Depends(db)):
         raise HTTPException(
             503, "AI generation failed. Check provider configuration or try again."
         )
+    artifact_sources = (
+        [s for s in sources if s["id"] in result.get("citations", [])]
+        if kind == "summary"
+        else sources
+    )
     artifact = Artifact(
         owner_id=owner,
         document_id=id,
         kind=kind,
-        content={**result, "sources": sources},
+        content={**result, "sources": artifact_sources},
     )
     session.add(artifact)
     session.commit()

@@ -17,6 +17,7 @@ export type Source = {
 export type Result = {
   artifactId?: string;
   answer?: string;
+  citations?: number[];
   sources?: Source[];
   questions?: {
     question: string;
