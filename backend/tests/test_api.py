@@ -98,3 +98,60 @@ def test_login_session_duration_uses_session_days(monkeypatch):
     )
     delta2 = payload2["exp"] - datetime.now(timezone.utc).timestamp()
     assert 2 * 86400 - 60 < delta2 <= 2 * 86400 + 5
+
+
+def test_settings_normalizes_postgres_urls_and_frontend_origin():
+    from app.config import Settings
+
+    s_pg = Settings(
+        jwt_secret="x" * 32,
+        database_url="postgresql://user:pass@ep-test.neon.tech/neondb?sslmode=require",
+        frontend_origin="https://mindvault.vercel.app/",
+    )
+    assert (
+        s_pg.database_url
+        == "postgresql+psycopg://user:pass@ep-test.neon.tech/neondb?sslmode=require"
+    )
+    assert s_pg.frontend_origin == "https://mindvault.vercel.app"
+
+    s_legacy = Settings(
+        jwt_secret="x" * 32,
+        database_url="postgres://user:pass@host:5432/db",
+    )
+    assert s_legacy.database_url == "postgresql+psycopg://user:pass@host:5432/db"
+
+    s_psycopg = Settings(
+        jwt_secret="x" * 32,
+        database_url="postgresql+psycopg://user:pass@host:5432/db",
+    )
+    assert s_psycopg.database_url == "postgresql+psycopg://user:pass@host:5432/db"
+
+    s_sqlite = Settings(
+        jwt_secret="x" * 32,
+        database_url="sqlite:///./mindvault.db",
+    )
+    assert s_sqlite.database_url == "sqlite:///./mindvault.db"
+
+
+def test_proxy_origin_and_csrf_with_vercel_origin(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "frontend_origin", "https://mindvault-demo.vercel.app")
+    c = TestClient(app)
+    csrf = c.get("/api/v1/auth/csrf").json()["csrf_token"]
+    c.headers.update(
+        {
+            "Origin": "https://mindvault-demo.vercel.app",
+            "X-CSRF-Token": csrf,
+        }
+    )
+    creds = {"email": "vercel-proxy@example.com", "password": "long-test-password"}
+    assert c.post("/api/v1/auth/register", json=creds).status_code == 201
+    assert c.post("/api/v1/auth/login", json=creds).status_code == 200
+    assert (
+        c.post(
+            "/api/v1/notes",
+            json={"title": "Proxied", "body": "First-party cookie test"},
+        ).status_code
+        == 201
+    )
